@@ -1,125 +1,56 @@
-/*
- * token-radar-01 v3 — dashboard/app.js
- * ---------------------------------------------------------------------------
- * Plain browser JavaScript. No external references, no network requests.
- *
- * The page's data comes from a generated file, zdata.js, which is loaded
- * before this script and sets window.RADAR_DATA. This file only reads that
- * global, renders the header bands, the three lanes (board / traded /
- * set-aside), the filter and sort controls, and the per-protocol detail
- * view. Nothing here fetches, posts, or stores anything.
- *
- * Layout of this file:
- *   1. Small DOM and formatting helpers (exact behaviour fixed by spec).
- *   2. Data bootstrap and shared state.
- *   3. Header bands: integrity strip, validation band, odds line, top five.
- *   4. Controls: tab labels, category and chain option lists.
- *   5. Row selection: query matching, board filtering and sorting, lanes.
- *   6. Summary lines and the three lane tables.
- *   7. The render() entry point that ties selection to the DOM.
- *   8. Detail view: factor list, factor bars, calibration panel, category
- *      context, priced peers table, peer scatter (SVG), farm plan.
- *   9. Event wiring and URL-parameter handling on load.
- */
 (function () {
   'use strict';
 
-  /* =======================================================================
-   * 1. Helpers
-   * ===================================================================== */
-
-  // Shorthand for getElementById; every id used here is fixed by the page.
-  function el(id) {
-    return document.getElementById(id);
-  }
-
-  // Escape a value for safe interpolation into HTML text or attributes.
-  // Null and undefined become the empty string; the four characters that
-  // could break out of markup are replaced with their entities.
   function esc(s) {
-    return String(s == null ? '' : s)
+    if (s === null || s === undefined) return '';
+    return String(s)
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;');
   }
 
-  // Format a USD amount compactly: billions with two decimals, millions
-  // and thousands with one decimal, anything smaller rounded to dollars.
-  // Missing or non-finite values render as an em dash.
   function money(v) {
-    if (v == null || !isFinite(v)) return '—';
+    if (v === null || v === undefined || !isFinite(v)) return '—';
+    var sign = v < 0 ? '-' : '';
     var a = Math.abs(v);
-    var s = v < 0 ? '-' : '';
-    if (a >= 1e9) return s + '$' + (a / 1e9).toFixed(2) + 'B';
-    if (a >= 1e6) return s + '$' + (a / 1e6).toFixed(1) + 'M';
-    if (a >= 1e3) return s + '$' + (a / 1e3).toFixed(1) + 'K';
-    return s + '$' + Math.round(a);
+    if (a >= 1e9) return sign + '$' + (a / 1e9).toFixed(2) + 'B';
+    if (a >= 1e6) return sign + '$' + (a / 1e6).toFixed(1) + 'M';
+    if (a >= 1e3) return sign + '$' + (a / 1e3).toFixed(1) + 'K';
+    return sign + '$' + Math.round(a);
   }
 
-  // Format a FRACTION (0..1) as a percentage: 0.42 -> "42%".
   function pct(v, dec) {
-    if (v == null || !isFinite(v)) return '—';
-    return (v * 100).toFixed(dec == null ? 0 : dec) + '%';
+    if (dec === undefined) dec = 0;
+    if (v === null || v === undefined || !isFinite(v)) return '—';
+    return (v * 100).toFixed(dec) + '%';
   }
 
-  // Format a value that is ALREADY in percent points (change_7d):
-  // 26.3 -> "+26.3%". Never multiplied by 100.
   function pctPoints(v) {
-    if (v == null || !isFinite(v)) return '—';
+    if (v === null || v === undefined || !isFinite(v)) return '—';
     var sign = v > 0 ? '+' : '';
     return sign + v.toFixed(1) + '%';
   }
 
-  // Format a plain number with a fixed number of decimals (default 2).
   function num(v, dec) {
-    if (v == null || !isFinite(v)) return '—';
-    return Number(v).toFixed(dec == null ? 2 : dec);
+    if (dec === undefined) dec = 2;
+    if (v === null || v === undefined || !isFinite(v)) return '—';
+    return Number(v).toFixed(dec);
   }
 
-  // Format a ratio as a multiplier: 1.234 -> "x1.23".
   function xfmt(v) {
     return 'x' + num(v, 2);
   }
 
-  // Median of a numeric array. The input is copied before sorting so the
-  // caller's array is never mutated. An empty array yields 0.
   function median(arr) {
-    if (!arr || !arr.length) return 0;
+    if (!arr || arr.length === 0) return 0;
     var copy = arr.slice().sort(function (a, b) { return a - b; });
     var mid = Math.floor(copy.length / 2);
     if (copy.length % 2 === 1) return copy[mid];
     return (copy[mid - 1] + copy[mid]) / 2;
   }
 
-  // Sum a numeric field over a row list, skipping null / non-finite values.
-  function sumField(rows, field) {
-    var total = 0;
-    for (var i = 0; i < rows.length; i++) {
-      var v = rows[i][field];
-      if (v != null && isFinite(v)) total += v;
-    }
-    return total;
-  }
-
-  // Collect the non-null, finite values of a field over a row list.
-  function fieldValues(rows, field) {
-    var out = [];
-    for (var i = 0; i < rows.length; i++) {
-      var v = rows[i][field];
-      if (v != null && isFinite(v)) out.push(v);
-    }
-    return out;
-  }
-
-  /* =======================================================================
-   * 2. Data bootstrap and shared state
-   * ===================================================================== */
-
   var D = window.RADAR_DATA;
-
-  // Without the generated data file there is nothing honest to show: the
-  // dashboard embeds no snapshot of its own, so say exactly that and stop.
   if (!D) {
     document.body.innerHTML = '<div class="nodata">The data file for this dashboard is generated by running the program; no snapshot data is embedded in this page.</div>';
     return;
@@ -128,9 +59,6 @@
   var T = D.totals;
   var M = D.model;
 
-  // UI state. `lane` selects which of the three tables is visible; the
-  // remaining fields are the board filters and sort, plus the slug of the
-  // protocol whose detail view is open (null when the table is showing).
   var state = {
     lane: 'board',
     q: '',
@@ -142,259 +70,213 @@
     detail: null
   };
 
-  /* =======================================================================
-   * 3. Header bands
-   * ===================================================================== */
+  function $(id) { return document.getElementById(id); }
 
-  el('asof').textContent = 'As of ' + D.as_of;
-  el('source').textContent = 'Snapshot source: ' + D.source;
+  var elAsof = $('asof');
+  var elSource = $('source');
+  var elIntegrity = $('integrity');
+  var elValidation = $('validation');
+  var elOddsline = $('oddsline');
+  var elTopfive = $('topfive');
+  var elTabBoard = $('tab-board');
+  var elTabTraded = $('tab-traded');
+  var elTabAside = $('tab-aside');
+  var elSearch = $('search');
+  var elCategory = $('category');
+  var elChain = $('chain');
+  var elMintvl = $('mintvl');
+  var elWlwrap = $('wlwrap');
+  var elWatchlist = $('watchlist');
+  var elSort = $('sort');
+  var elCount = $('count');
+  var elDetail = $('detail');
+  var elTablewrap = $('tablewrap');
 
-  // --- Integrity strip ---------------------------------------------------
-  // A single line of check-marked facts about the snapshot, joined by
-  // middle-dot separators. The set-aside item spells out the reason
-  // breakdown, but only for reasons that actually occurred, in the fixed
-  // order given by the spec.
-  (function renderIntegrity() {
+  // ---------- Header ----------
+  if (elAsof) elAsof.textContent = 'As of ' + D.as_of;
+  if (elSource) elSource.textContent = 'Snapshot source: ' + D.source;
+
+  // ---------- Integrity strip ----------
+  (function buildIntegrity() {
+    var items = [];
+    items.push('<b>' + T.scanned + '</b> protocols scanned');
+    items.push('watchlist <b>' + T.watchlist_covered + '/' + T.watchlist + '</b> on the board');
+    items.push('<b>' + T.board_rows + '</b> ranked by expected value');
+    items.push('<b>' + T.traded + '</b> traded comparables kept apart');
+    var asideItem = '<b>' + T.aside + '</b> set aside';
     var reasons = T.aside_reasons || {};
     var parts = [];
-    if (reasons.excluded_category > 0) {
-      parts.push(reasons.excluded_category + ' excluded category');
-    }
-    if (reasons.superseded_version > 0) {
-      parts.push(reasons.superseded_version + ' superseded versions');
-    }
-    if (reasons.wrapped_or_staked > 0) {
-      parts.push(reasons.wrapped_or_staked + ' wrapped or staked');
-    }
-    if (reasons.exchange_product > 0) {
-      parts.push(reasons.exchange_product + ' exchange products');
-    }
-    var asideText = '<b>' + T.aside + '</b> set aside' +
-      (parts.length ? ' (' + parts.join(', ') + ')' : '');
-
-    var items = [
-      '<b>' + T.scanned + '</b> protocols scanned',
-      'watchlist <b>' + T.watchlist_covered + '/' + T.watchlist + '</b> on the board',
-      '<b>' + T.board_rows + '</b> ranked by expected value',
-      '<b>' + T.traded + '</b> traded comparables kept apart',
-      asideText,
-      'model fitted on <b>' + M.ground_truth + '</b> traded protocols',
-      'no protocol name appears in the model',
-      'deterministic: two runs write identical bytes'
-    ];
-
-    var html = '';
-    for (var i = 0; i < items.length; i++) {
-      if (i > 0) html += '<span class="sep">·</span>';
-      html += '<span><span class="ck">✓</span>' + items[i] + '</span>';
-    }
-    el('integrity').innerHTML = html;
+    if (reasons.excluded_category > 0) parts.push(reasons.excluded_category + ' excluded category');
+    if (reasons.superseded_version > 0) parts.push(reasons.superseded_version + ' superseded versions');
+    if (reasons.wrapped_or_staked > 0) parts.push(reasons.wrapped_or_staked + ' wrapped or staked');
+    if (reasons.exchange_product > 0) parts.push(reasons.exchange_product + ' exchange products');
+    if (parts.length > 0) asideItem += ' (' + parts.join(', ') + ')';
+    items.push(asideItem);
+    items.push('model fitted on <b>' + M.ground_truth + '</b> traded protocols');
+    items.push('no protocol name appears in the model');
+    items.push('deterministic: two runs write identical bytes');
+    var html = items.map(function (it) {
+      return '<span class="ck">✓</span>' + it;
+    }).join('<span class="sep">·</span>');
+    if (elIntegrity) elIntegrity.innerHTML = html;
   })();
 
-  // --- Validation band ---------------------------------------------------
-  // Three held-out / in-sample blocks plus a terms block. Each validation
-  // block reports how much better the full model is than two simpler
-  // baselines (category-only and TVL-only), expressed as multipliers.
-  function block(title, v, lead) {
-    return '<div class="valblock"><h3>' + title + '</h3><p>' + lead +
-      ' median error <b>' + xfmt(v.x_category) + '</b> better than category-only, <b>' +
-      xfmt(v.x_tvl) + '</b> better than TVL-only.</p></div>';
-  }
-
-  // One line per model term: kept terms show their fitted coefficient,
-  // dropped terms explain that they failed both held-out tests.
-  function term(name, t, coef) {
-    if (t && t.kept) {
-      return '<p class="termline"><b>' + name + '</b>: <span class="kept">kept</span> — ' + coef + '</p>';
+  // ---------- Validation band ----------
+  (function buildValidation() {
+    function block(title, VB, lead) {
+      return '<div class="valblock"><h3>' + esc(title) + '</h3><p>' + esc(lead) +
+        ' median error <b>' + xfmt(VB.x_category) + '</b> better than category-only, <b>' +
+        xfmt(VB.x_tvl) + '</b> better than TVL-only.</p></div>';
     }
-    return '<p class="termline"><b>' + name + '</b>: <span class="dropped">dropped</span> — it did not beat the simpler model on either held-out test</p>';
-  }
-
-  (function renderValidation() {
     var V = M.validation;
-    var tm = M.terms;
-    var terms =
-      term('Momentum', tm.momentum, 'slope ' + num(tm.momentum.slope, 3)) +
-      term('Seasoning', tm.seasoning, 'A ' + num(tm.seasoning.A, 2) + ', tau ' + Math.round(tm.seasoning.tau) + ' days') +
-      term('Breadth', tm.breadth, num(tm.breadth.per_chain, 3) + ' per chain');
-    el('validation').innerHTML =
+    var terms = M.terms;
+    var termLines = '';
+
+    if (terms.momentum && terms.momentum.kept) {
+      termLines += '<div class="termline"><b>Momentum</b>: <span class="kept">kept</span> — slope ' + num(terms.momentum.slope, 3) + '</div>';
+    } else {
+      termLines += '<div class="termline"><b>Momentum</b>: <span class="dropped">dropped</span> — it did not beat the simpler model on either held-out test</div>';
+    }
+    if (terms.seasoning && terms.seasoning.kept) {
+      termLines += '<div class="termline"><b>Seasoning</b>: <span class="kept">kept</span> — A ' + num(terms.seasoning.A, 2) + ', tau ' + Math.round(terms.seasoning.tau) + ' days</div>';
+    } else {
+      termLines += '<div class="termline"><b>Seasoning</b>: <span class="dropped">dropped</span> — it did not beat the simpler model on either held-out test</div>';
+    }
+    if (terms.breadth && terms.breadth.kept) {
+      termLines += '<div class="termline"><b>Breadth</b>: <span class="kept">kept</span> — ' + num(terms.breadth.per_chain, 3) + ' per chain</div>';
+    } else {
+      termLines += '<div class="termline"><b>Breadth</b>: <span class="dropped">dropped</span> — it did not beat the simpler model on either held-out test</div>';
+    }
+
+    var termsBlock = '<div class="valblock"><h3>Terms</h3>' + termLines + '</div>';
+
+    var html = '<div class="valgrid">' +
       block('Walk-forward', V.walk_forward, 'Fitted on the oldest 60% of traded protocols, tested on the newest 40%:') +
       block('Leave-one-category-out', V.loco, 'Each category held out in turn and predicted from the rest:') +
       block('In-sample', V.insample, 'The same model scored on the protocols it was fitted on:') +
-      '<div class="valblock"><h3>Terms</h3>' + terms + '</div>';
+      termsBlock +
+      '</div>';
+    if (elValidation) elValidation.innerHTML = html;
   })();
 
-  // --- Odds / model line ---------------------------------------------------
-  (function renderOddsLine() {
-    el('oddsline').innerHTML =
-      'Launch odds calibrated leave-one-out on all <b>' + T.scanned + '</b> protocols: mean bin error <b>' +
-      num(M.odds.mean_abs_calibration_error, 2) + '</b> · model ' + esc(M.version) +
-      ' · ratios winsorized to [' + M.winsorize[0] + ', ' + M.winsorize[1] + ']' +
-      ' · combined TVL <b>' + money(T.combined_tvl_usd) + '</b>, implied <b>' +
-      money(T.combined_implied_usd) + '</b>, expected <b>' + money(T.combined_expected_usd) + '</b>';
-  })();
-
-  // --- Top-five strip ------------------------------------------------------
-  // The five highest-ranked board rows, rendered once at startup. Clicking
-  // a row opens that protocol's detail view, exactly like a board row.
-  function boardRowCells(r) {
-    // Shared name cell: name, optional watchlist badge, slug underneath.
-    return esc(r.name) +
-      (r.on_watchlist ? '<span class="wl">WL</span>' : '') +
-      '<span class="slug">' + esc(r.slug) + '</span>';
+  // ---------- Odds line ----------
+  if (elOddsline) {
+    elOddsline.innerHTML = 'Launch odds calibrated leave-one-out on all <b>' + T.scanned +
+      '</b> protocols: mean bin error <b>' + num(M.odds.mean_abs_calibration_error, 2) +
+      '</b> · model ' + esc(M.version) + ' · ratios winsorized to [' + M.winsorize[0] + ', ' + M.winsorize[1] +
+      '] · combined TVL <b>' + money(T.combined_tvl_usd) + '</b>, implied <b>' + money(T.combined_implied_usd) +
+      '</b>, expected <b>' + money(T.combined_expected_usd) + '</b>';
   }
 
-  function attachRowClicks(container) {
-    if (!container) return;
-    var rows = container.querySelectorAll('tr.boardrow');
-    for (var i = 0; i < rows.length; i++) {
-      (function (rowEl) {
-        rowEl.addEventListener('click', function () {
-          openDetail(rowEl.getAttribute('data-slug'));
-        });
-      })(rows[i]);
-    }
-  }
-
-  (function renderTopFive() {
-    var html = '<table><thead><tr><th class="num">#</th><th>Protocol</th><th>Category</th>' +
-      '<th class="num">TVL</th><th class="num">Odds</th><th class="num">Expected</th></tr></thead><tbody>';
+  // ---------- Top five ----------
+  (function buildTopFive() {
+    if (!elTopfive) return;
     var top = D.rows.slice(0, 5);
-    for (var i = 0; i < top.length; i++) {
-      var r = top[i];
-      html += '<tr class="boardrow" data-slug="' + esc(r.slug) + '">' +
-        '<td class="num mut">' + r.rank + '</td>' +
-        '<td>' + boardRowCells(r) + '</td>' +
-        '<td>' + esc(r.category || '—') + '</td>' +
-        '<td class="num">' + money(r.tvl_usd) + '</td>' +
-        '<td class="num">' + pct(r.launch_odds) + '</td>' +
-        '<td class="num"><b>' + money(r.expected_value_usd) + '</b></td></tr>';
-    }
+    var html = '<table><thead><tr><th>Rank</th><th>Protocol</th><th>Category</th><th>TVL</th><th>Odds</th><th>Expected</th></tr></thead><tbody>';
+    top.forEach(function (r) {
+      html += '<tr class="boardrow" data-slug="' + esc(r.slug) + '"><td>' + r.rank + '</td><td>' +
+        esc(r.name) + '</td><td>' + esc(r.category || '—') + '</td><td>' + money(r.tvl_usd) +
+        '</td><td>' + pct(r.launch_odds) + '</td><td><b>' + money(r.expected_value_usd) + '</b></td></tr>';
+    });
     html += '</tbody></table>';
-    var host = el('topfive');
-    host.innerHTML = html;
-    attachRowClicks(host);
+    elTopfive.innerHTML = html;
+    var rows = elTopfive.querySelectorAll('.boardrow');
+    for (var i = 0; i < rows.length; i++) {
+      rows[i].addEventListener('click', function () {
+        openDetail(this.getAttribute('data-slug'));
+      });
+    }
   })();
 
-  /* =======================================================================
-   * 4. Controls: tab labels and filter option lists
-   * ===================================================================== */
+  // ---------- Controls setup ----------
+  if (elTabBoard) elTabBoard.textContent = 'Board ' + T.board_rows;
+  if (elTabTraded) elTabTraded.textContent = 'Traded ' + T.traded;
+  if (elTabAside) elTabAside.textContent = 'Set aside ' + T.aside;
 
-  el('tab-board').textContent = 'Board ' + T.board_rows;
-  el('tab-traded').textContent = 'Traded ' + T.traded;
-  el('tab-aside').textContent = 'Set aside ' + T.aside;
-
-  // Category options come from both the board rows and the lane rows so a
-  // category that only exists among traded / set-aside protocols is still
-  // listed. Chain options come from board rows only, since lanes carry no
-  // chain information. Both lists are de-duplicated and sorted.
-  function distinctSorted(values) {
+  (function buildCategoryOptions() {
+    if (!elCategory) return;
     var seen = {};
-    var out = [];
-    for (var i = 0; i < values.length; i++) {
-      var v = values[i];
-      if (v != null && v !== '' && !seen[v]) {
-        seen[v] = true;
-        out.push(v);
-      }
+    var cats = [];
+    function add(c) {
+      if (c === null || c === undefined || c === '') return;
+      if (!seen[c]) { seen[c] = true; cats.push(c); }
     }
-    out.sort();
-    return out;
-  }
+    D.rows.forEach(function (r) { add(r.category); });
+    D.lanes.forEach(function (r) { add(r.category); });
+    cats.sort();
+    var html = '<option value="">All categories</option>';
+    cats.forEach(function (c) {
+      html += '<option value="' + esc(c) + '">' + esc(c) + '</option>';
+    });
+    elCategory.innerHTML = html;
+  })();
 
-  function appendOptions(selectEl, values) {
-    for (var i = 0; i < values.length; i++) {
-      var opt = document.createElement('option');
-      opt.value = values[i];
-      opt.textContent = values[i];
-      selectEl.appendChild(opt);
-    }
-  }
-
-  (function buildFilterOptions() {
-    var categories = [];
-    var i;
-    for (i = 0; i < D.rows.length; i++) categories.push(D.rows[i].category);
-    for (i = 0; i < D.lanes.length; i++) categories.push(D.lanes[i].category);
-    appendOptions(el('category'), distinctSorted(categories));
-
+  (function buildChainOptions() {
+    if (!elChain) return;
+    var seen = {};
     var chains = [];
-    for (i = 0; i < D.rows.length; i++) {
-      var rowChains = D.rows[i].chains || [];
-      for (var j = 0; j < rowChains.length; j++) chains.push(rowChains[j]);
-    }
-    appendOptions(el('chain'), distinctSorted(chains));
+    D.rows.forEach(function (r) {
+      (r.chains || []).forEach(function (c) {
+        if (!seen[c]) { seen[c] = true; chains.push(c); }
+      });
+    });
+    chains.sort();
+    var html = '<option value="">All chains</option>';
+    chains.forEach(function (c) {
+      html += '<option value="' + esc(c) + '">' + esc(c) + '</option>';
+    });
+    elChain.innerHTML = html;
   })();
 
-  // Category medians for the traded lane, precomputed once from ALL traded
-  // lane rows (not the filtered subset): for each category, the median of
-  // the non-null mcap/TVL ratios. Rows with a null category group together
-  // under the null key.
-  var tradedCategoryMedian = (function () {
-    var byCategory = {};
-    for (var i = 0; i < D.lanes.length; i++) {
-      var lr = D.lanes[i];
-      if (lr.lane !== 'traded') continue;
-      var key = lr.category == null ? '' : lr.category;
-      if (!byCategory[key]) byCategory[key] = [];
-      if (lr.ratio != null && isFinite(lr.ratio)) byCategory[key].push(lr.ratio);
-    }
-    var medians = {};
-    for (var k in byCategory) {
-      if (Object.prototype.hasOwnProperty.call(byCategory, k)) {
-        medians[k] = byCategory[k].length ? median(byCategory[k]) : null;
-      }
-    }
-    return medians;
+  // Category median traded ratios, computed once from D.lanes.
+  var catMedianRatio = (function () {
+    var byCat = {};
+    D.lanes.forEach(function (r) {
+      if (r.lane !== 'traded') return;
+      if (r.ratio === null || r.ratio === undefined) return;
+      var key = r.category === null || r.category === undefined ? '' : r.category;
+      if (!byCat[key]) byCat[key] = [];
+      byCat[key].push(r.ratio);
+    });
+    var out = {};
+    Object.keys(byCat).forEach(function (k) { out[k] = median(byCat[k]); });
+    return out;
   })();
 
-  /* =======================================================================
-   * 5. Row selection
-   * ===================================================================== */
+  // ---------- Filtering and sorting ----------
+  var SORT_KEYS = {
+    expected: 'expected_value_usd',
+    implied: 'implied_value_usd',
+    odds: 'launch_odds',
+    evhour: 'ev_per_hour_usd',
+    tvl: 'tvl_usd',
+    growth: 'change_7d',
+    age: 'age_days',
+    ratio: 'comp_ratio'
+  };
 
-  // Free-text match against name and slug, case-insensitive. An empty
-  // query matches everything.
-  function matchQ(r) {
+  function matchesSearch(name, slug) {
     if (!state.q) return true;
     var q = state.q.toLowerCase();
-    var name = (r.name || '').toLowerCase();
-    var slug = (r.slug || '').toLowerCase();
-    return name.indexOf(q) !== -1 || slug.indexOf(q) !== -1;
+    return (name || '').toLowerCase().indexOf(q) !== -1 ||
+      (slug || '').toLowerCase().indexOf(q) !== -1;
   }
 
-  // The numeric field a board row is sorted by, per the sort control.
-  function sortValue(r) {
-    switch (state.sort) {
-      case 'implied': return r.implied_value_usd;
-      case 'odds': return r.launch_odds;
-      case 'evhour': return r.ev_per_hour_usd;
-      case 'tvl': return r.tvl_usd;
-      case 'growth': return r.change_7d;
-      case 'age': return r.age_days;
-      case 'ratio': return r.comp_ratio;
-      case 'expected':
-      default: return r.expected_value_usd;
-    }
-  }
-
-  // Board rows after every active filter, sorted descending by the chosen
-  // key. Null sort values always sink to the bottom, whichever the key.
-  function boardRows() {
-    var out = [];
-    for (var i = 0; i < D.rows.length; i++) {
-      var r = D.rows[i];
-      if (!matchQ(r)) continue;
-      if (state.category && r.category !== state.category) continue;
-      if (state.chain && (r.chains || []).indexOf(state.chain) === -1) continue;
-      if (state.mintvl > 0 && !(r.tvl_usd >= state.mintvl)) continue;
-      if (state.wl && !r.on_watchlist) continue;
-      out.push(r);
-    }
+  function shownBoard() {
+    var key = SORT_KEYS[state.sort] || 'expected_value_usd';
+    var out = D.rows.filter(function (r) {
+      if (!matchesSearch(r.name, r.slug)) return false;
+      if (state.category && r.category !== state.category) return false;
+      if (state.chain && (r.chains || []).indexOf(state.chain) === -1) return false;
+      if (state.mintvl > 0 && !(r.tvl_usd >= state.mintvl)) return false;
+      if (state.wl && !r.on_watchlist) return false;
+      return true;
+    });
     out.sort(function (a, b) {
-      var av = sortValue(a);
-      var bv = sortValue(b);
-      var aNull = av == null || !isFinite(av);
-      var bNull = bv == null || !isFinite(bv);
+      var av = a[key];
+      var bv = b[key];
+      var aNull = av === null || av === undefined;
+      var bNull = bv === null || bv === undefined;
       if (aNull && bNull) return 0;
       if (aNull) return 1;
       if (bNull) return -1;
@@ -403,485 +285,486 @@
     return out;
   }
 
-  // Lane rows (traded comparables or set-aside protocols) for one lane,
-  // filtered only by the search query.
-  function laneRows(lane) {
-    var out = [];
-    for (var i = 0; i < D.lanes.length; i++) {
-      var r = D.lanes[i];
-      if (r.lane !== lane) continue;
-      if (!matchQ(r)) continue;
-      out.push(r);
-    }
-    return out;
+  function shownLanes(lane) {
+    return D.lanes.filter(function (r) {
+      if (r.lane !== lane) return false;
+      return matchesSearch(r.name, r.slug);
+    });
   }
 
-  /* =======================================================================
-   * 6. Summary lines and lane tables
-   * ===================================================================== */
-
-  function summaryHtml(rows) {
-    var text;
-    if (state.lane === 'board') {
-      text = rows.length + ' shown · combined expected ' +
-        money(sumField(rows, 'expected_value_usd')) +
-        ' · median odds ' + pct(median(fieldValues(rows, 'launch_odds'))) +
-        ' · median comp ratio ' + num(median(fieldValues(rows, 'comp_ratio')), 2);
-    } else if (state.lane === 'traded') {
-      text = rows.length + ' traded comparables · combined TVL ' +
-        money(sumField(rows, 'tvl_usd')) +
-        ' · combined market cap ' + money(sumField(rows, 'mcap_usd')) +
-        ' · median ratio ' + num(median(fieldValues(rows, 'ratio')), 2);
-    } else {
-      // Set-aside summary: counts grouped by each row's own reason text,
-      // in the order the reasons first appear among the shown rows.
-      var order = [];
-      var counts = {};
-      for (var i = 0; i < rows.length; i++) {
-        var reason = rows[i].reason;
-        if (!Object.prototype.hasOwnProperty.call(counts, reason)) {
-          counts[reason] = 0;
-          order.push(reason);
-        }
-        counts[reason] += 1;
-      }
-      var grouped = [];
-      for (var j = 0; j < order.length; j++) {
-        grouped.push(counts[order[j]] + ' ' + order[j]);
-      }
-      text = rows.length + ' set aside' +
-        (grouped.length ? ' · ' + grouped.join(', ') : '');
-    }
-    return '<div class="lanesummary">' + esc(text) + '</div>';
-  }
-
-  // The ranked board: one row per protocol with its valuation equation
-  // shown under the name, so the ranking can be audited at a glance.
+  // ---------- Tables ----------
   function boardTable(rows) {
-    var html = '<table><thead><tr><th class="num">#</th><th>Protocol</th><th>Category</th>' +
-      '<th class="num">TVL</th><th class="num">7d</th><th class="num">Ratio</th>' +
-      '<th class="num">Implied</th><th class="num">Odds</th><th class="num">Expected</th>' +
-      '<th class="num">$/hour</th><th class="num">Deposit</th></tr></thead><tbody>';
-    if (!rows.length) {
+    var sumExpected = 0;
+    var oddsArr = [];
+    var ratioArr = [];
+    rows.forEach(function (r) {
+      if (r.expected_value_usd !== null && r.expected_value_usd !== undefined) sumExpected += r.expected_value_usd;
+      if (r.launch_odds !== null && r.launch_odds !== undefined) oddsArr.push(r.launch_odds);
+      if (r.comp_ratio !== null && r.comp_ratio !== undefined) ratioArr.push(r.comp_ratio);
+    });
+    var summary = '<div class="lanesummary">' + rows.length + ' shown · combined expected ' +
+      money(sumExpected) + ' · median odds ' + pct(median(oddsArr)) +
+      ' · median comp ratio ' + num(median(ratioArr), 2) + '</div>';
+
+    var html = summary + '<table><thead><tr><th>#</th><th>Protocol</th><th>Category</th><th>TVL</th><th>7d</th><th>Ratio</th><th>Implied</th><th>Odds</th><th>Expected</th><th>$/hour</th><th>Deposit</th></tr></thead><tbody>';
+    if (rows.length === 0) {
       html += '<tr><td colspan="11" class="empty">No protocols match the current filters.</td></tr>';
-    }
-    for (var i = 0; i < rows.length; i++) {
-      var r = rows[i];
-      var chg = r.change_7d == null
-        ? '<span class="mut">—</span>'
-        : '<span class="' + (r.change_7d >= 0 ? 'pos' : 'neg') + '">' + pctPoints(r.change_7d) + '</span>';
-      html += '<tr class="boardrow" data-slug="' + esc(r.slug) + '">' +
-        '<td class="num mut">' + r.rank + '</td>' +
-        '<td>' + boardRowCells(r) +
-          '<div class="eqline">' + esc(r.equation) + '</div></td>' +
-        '<td>' + esc(r.category || '—') + '</td>' +
-        '<td class="num">' + money(r.tvl_usd) + '</td>' +
-        '<td class="num">' + chg + '</td>' +
-        '<td class="num">' + num(r.comp_ratio, 2) + '</td>' +
-        '<td class="num">' + money(r.implied_value_usd) + '</td>' +
-        '<td class="num">' + pct(r.launch_odds) + '</td>' +
-        '<td class="num"><b>' + money(r.expected_value_usd) + '</b></td>' +
-        '<td class="num">' + money(r.ev_per_hour_usd) + '</td>' +
-        '<td class="num">' + money(r.deposit_usd) + '</td></tr>';
-    }
-    html += '</tbody></table>';
-    return html;
-  }
-
-  // Traded comparables: the ground truth the model was fitted on. The bar
-  // visualises each ratio against the winsorized maximum of 10, and the
-  // last column gives the category median ratio for context.
-  function tradedTable(rows) {
-    var html = '<table><thead><tr><th>Protocol</th><th>Category</th>' +
-      '<th class="num">TVL</th><th class="num">Market cap</th><th class="num">mcap/TVL</th>' +
-      '<th>Ratio bar</th><th class="num">Category median</th></tr></thead><tbody>';
-    if (!rows.length) {
-      html += '<tr><td colspan="7" class="empty">No traded comparables match the search.</td></tr>';
-    }
-    for (var i = 0; i < rows.length; i++) {
-      var r = rows[i];
-      var bar = r.ratio == null
-        ? ''
-        : '<span class="bar"><i style="width:' + Math.min(100, r.ratio / 10 * 100) + '%"></i></span>';
-      var key = r.category == null ? '' : r.category;
-      var catMedian = Object.prototype.hasOwnProperty.call(tradedCategoryMedian, key)
-        ? tradedCategoryMedian[key]
-        : null;
-      html += '<tr>' +
-        '<td>' + esc(r.name) + '<span class="slug">' + esc(r.slug) + '</span></td>' +
-        '<td>' + esc(r.category || '—') + '</td>' +
-        '<td class="num">' + money(r.tvl_usd) + '</td>' +
-        '<td class="num">' + money(r.mcap_usd) + '</td>' +
-        '<td class="num">' + (r.ratio == null ? '—' : num(r.ratio, 3)) + '</td>' +
-        '<td>' + bar + '</td>' +
-        '<td class="num">' + (catMedian == null ? '—' : num(catMedian, 2)) + '</td></tr>';
-    }
-    html += '</tbody></table>';
-    return html;
-  }
-
-  // Set-aside protocols: scanned but deliberately not ranked, each with
-  // the reason it was kept off the board.
-  function asideTable(rows) {
-    var html = '<table><thead><tr><th>Protocol</th><th>Category</th>' +
-      '<th class="num">TVL</th><th>Reason</th></tr></thead><tbody>';
-    if (!rows.length) {
-      html += '<tr><td colspan="4" class="empty">No set-aside protocols match the search.</td></tr>';
-    }
-    for (var i = 0; i < rows.length; i++) {
-      var r = rows[i];
-      html += '<tr>' +
-        '<td>' + esc(r.name) + '<span class="slug">' + esc(r.slug) + '</span></td>' +
-        '<td>' + esc(r.category || '—') + '</td>' +
-        '<td class="num">' + money(r.tvl_usd) + '</td>' +
-        '<td>' + esc(r.reason) + '</td></tr>';
-    }
-    html += '</tbody></table>';
-    return html;
-  }
-
-  /* =======================================================================
-   * 7. Render
-   * ===================================================================== */
-
-  // Re-render the active lane: tab highlighting, the watchlist control's
-  // enabled state (it only applies to the board), the summary line plus
-  // table, and the result count. Board rows get click handlers so any row
-  // can be opened into the detail view.
-  function render() {
-    el('tab-board').classList.toggle('active', state.lane === 'board');
-    el('tab-traded').classList.toggle('active', state.lane === 'traded');
-    el('tab-aside').classList.toggle('active', state.lane === 'aside');
-
-    el('wlwrap').style.opacity = state.lane === 'board' ? '1' : '0.4';
-    el('watchlist').disabled = state.lane !== 'board';
-
-    var rows;
-    var table;
-    if (state.lane === 'board') {
-      rows = boardRows();
-      table = boardTable(rows);
-    } else if (state.lane === 'traded') {
-      rows = laneRows('traded');
-      table = tradedTable(rows);
     } else {
-      rows = laneRows('aside');
-      table = asideTable(rows);
+      rows.forEach(function (r) {
+        var changeCell;
+        if (r.change_7d === null || r.change_7d === undefined) {
+          changeCell = '<td><span class="mut">—</span></td>';
+        } else if (r.change_7d > 0) {
+          changeCell = '<td class="pos">' + pctPoints(r.change_7d) + '</td>';
+        } else if (r.change_7d < 0) {
+          changeCell = '<td class="neg">' + pctPoints(r.change_7d) + '</td>';
+        } else {
+          changeCell = '<td>' + pctPoints(r.change_7d) + '</td>';
+        }
+        html += '<tr class="boardrow" data-slug="' + esc(r.slug) + '">' +
+          '<td>' + r.rank + '</td>' +
+          '<td><div>' + esc(r.name) +
+          (r.on_watchlist ? ' <span class="wl">WL</span>' : '') +
+          ' <span class="slug">' + esc(r.slug) + '</span></div>' +
+          '<div class="eqline">' + esc(r.equation) + '</div></td>' +
+          '<td>' + esc(r.category || '—') + '</td>' +
+          '<td>' + money(r.tvl_usd) + '</td>' +
+          changeCell +
+          '<td>' + num(r.comp_ratio, 2) + '</td>' +
+          '<td>' + money(r.implied_value_usd) + '</td>' +
+          '<td>' + pct(r.launch_odds) + '</td>' +
+          '<td><b>' + money(r.expected_value_usd) + '</b></td>' +
+          '<td>' + money(r.ev_per_hour_usd) + '</td>' +
+          '<td>' + money(r.deposit_usd) + '</td>' +
+          '</tr>';
+      });
     }
-
-    var wrap = el('tablewrap');
-    wrap.innerHTML = summaryHtml(rows) + table;
-    el('count').textContent = rows.length + (rows.length === 1 ? ' result' : ' results');
-
-    if (state.lane === 'board') {
-      attachRowClicks(wrap);
-    }
-  }
-
-  /* =======================================================================
-   * 8. Detail view
-   * ===================================================================== */
-
-  // Log-scaled horizontal bars showing how value builds up stage by stage:
-  // raw TVL, base value at the comparable ratio, value after the model
-  // terms, and finally the odds-weighted expected value. Log scaling keeps
-  // every stage visible even when the values span orders of magnitude.
-  function factorBars(r) {
-    var stages = [
-      ['TVL', r.tvl_usd],
-      ['Base value', r.base_value_usd],
-      ['After terms', r.raw_implied_usd],
-      ['Expected', r.expected_value_usd]
-    ];
-    var maxStage = 0;
-    var i;
-    for (i = 0; i < stages.length; i++) {
-      var v = stages[i][1];
-      if (v != null && isFinite(v) && v > maxStage) maxStage = v;
-    }
-    function width(v) {
-      if (!(maxStage > 0) || v == null || !isFinite(v)) return '0.0';
-      var w = 100 * Math.log10(1 + v) / Math.log10(1 + maxStage);
-      if (w < 0) w = 0;
-      if (w > 100) w = 100;
-      return w.toFixed(1);
-    }
-    var html = '<div class="factorbars">';
-    for (i = 0; i < stages.length; i++) {
-      html += '<div class="fbrow"><span class="flabel">' + esc(stages[i][0]) + '</span>' +
-        '<span class="ftrack"><i style="width:' + width(stages[i][1]) + '%"></i></span>' +
-        '<span class="fvalue">' + money(stages[i][1]) + '</span></div>';
-    }
-    html += '</div>';
+    html += '</tbody></table>';
     return html;
   }
 
-  // Peer scatter: log-log SVG of the priced peers (TVL against market cap)
-  // with this protocol plotted at its raw implied value, plus a guide line
-  // at the protocol's own comparable ratio. Returns '' when there is not
-  // enough positive data to plot honestly.
-  function scatter(r) {
-    var pts = (r.peers || []).filter(function (p) {
+  function tradedTable(rows) {
+    var sumTvl = 0;
+    var sumMcap = 0;
+    var ratioArr = [];
+    rows.forEach(function (r) {
+      if (r.tvl_usd !== null && r.tvl_usd !== undefined) sumTvl += r.tvl_usd;
+      if (r.mcap_usd !== null && r.mcap_usd !== undefined) sumMcap += r.mcap_usd;
+      if (r.ratio !== null && r.ratio !== undefined) ratioArr.push(r.ratio);
+    });
+    var summary = '<div class="lanesummary">' + rows.length + ' traded comparables · combined TVL ' +
+      money(sumTvl) + ' · combined market cap ' + money(sumMcap) +
+      ' · median ratio ' + num(median(ratioArr), 2) + '</div>';
+
+    var html = summary + '<table><thead><tr><th>Protocol</th><th>Category</th><th>TVL</th><th>Market cap</th><th>mcap/TVL</th><th>Ratio bar</th><th>Category median</th></tr></thead><tbody>';
+    if (rows.length === 0) {
+      html += '<tr><td colspan="7" class="empty">No traded comparables match the search.</td></tr>';
+    } else {
+      rows.forEach(function (r) {
+        var barCell;
+        if (r.ratio === null || r.ratio === undefined) {
+          barCell = '<td></td>';
+        } else {
+          var w = Math.min(100, r.ratio / 10 * 100);
+          barCell = '<td><span class="bar" title="' + num(r.ratio, 3) + '"><i style="width:' + w + '%"></i></span></td>';
+        }
+        var catKey = r.category === null || r.category === undefined ? '' : r.category;
+        var catMed = Object.prototype.hasOwnProperty.call(catMedianRatio, catKey) ? num(catMedianRatio[catKey], 2) : '—';
+        html += '<tr>' +
+          '<td>' + esc(r.name) + ' <span class="slug">' + esc(r.slug) + '</span></td>' +
+          '<td>' + esc(r.category || '—') + '</td>' +
+          '<td>' + money(r.tvl_usd) + '</td>' +
+          '<td>' + money(r.mcap_usd) + '</td>' +
+          '<td>' + (r.ratio === null || r.ratio === undefined ? '—' : num(r.ratio, 3)) + '</td>' +
+          barCell +
+          '<td>' + catMed + '</td>' +
+          '</tr>';
+      });
+    }
+    html += '</tbody></table>';
+    return html;
+  }
+
+  function asideTable(rows) {
+    var counts = {};
+    var order = [];
+    rows.forEach(function (r) {
+      var reason = r.reason === null || r.reason === undefined ? '' : String(r.reason);
+      if (!Object.prototype.hasOwnProperty.call(counts, reason)) {
+        counts[reason] = 0;
+        order.push(reason);
+      }
+      counts[reason] += 1;
+    });
+    var reasonText = order.map(function (k) { return counts[k] + ' ' + k; }).join(', ');
+    var summary = '<div class="lanesummary">' + rows.length + ' set aside · ' + esc(reasonText) + '</div>';
+
+    var html = summary + '<table><thead><tr><th>Protocol</th><th>Category</th><th>TVL</th><th>Reason</th></tr></thead><tbody>';
+    if (rows.length === 0) {
+      html += '<tr><td colspan="4" class="empty">No set-aside protocols match the search.</td></tr>';
+    } else {
+      rows.forEach(function (r) {
+        html += '<tr>' +
+          '<td>' + esc(r.name) + ' <span class="slug">' + esc(r.slug) + '</span></td>' +
+          '<td>' + esc(r.category || '—') + '</td>' +
+          '<td>' + money(r.tvl_usd) + '</td>' +
+          '<td>' + esc(r.reason) + '</td>' +
+          '</tr>';
+      });
+    }
+    html += '</tbody></table>';
+    return html;
+  }
+
+  // ---------- Scatter ----------
+  function scatterSVG(r) {
+    var peers = (r.peers || []).filter(function (p) {
       return p.tvl_usd > 0 && p.mcap_usd > 0;
     });
-    if (!pts.length || !(r.tvl_usd > 0) || !(r.raw_implied_usd > 0)) return '';
+    if (peers.length === 0) return '';
+    if (!(r.tvl_usd > 0) || !(r.raw_implied_usd > 0)) return '';
 
     var W = 460, H = 260, PL = 46, PB = 28, PT = 12, PR = 12;
     var plotW = W - PL - PR;
     var plotH = H - PT - PB;
 
-    var xs = [];
-    var ys = [];
-    var i;
-    for (i = 0; i < pts.length; i++) {
-      xs.push(Math.log10(pts[i].tvl_usd));
-      ys.push(Math.log10(pts[i].mcap_usd));
-    }
+    var xs = peers.map(function (p) { return Math.log10(p.tvl_usd); });
     xs.push(Math.log10(r.tvl_usd));
+    var ys = peers.map(function (p) { return Math.log10(p.mcap_usd); });
     ys.push(Math.log10(r.raw_implied_usd));
 
     var x0 = Math.floor(Math.min.apply(null, xs));
     var x1 = Math.ceil(Math.max.apply(null, xs));
+    if (x1 === x0) x1 = x0 + 1;
     var y0 = Math.floor(Math.min.apply(null, ys));
     var y1 = Math.ceil(Math.max.apply(null, ys));
-    if (x1 === x0) x1 = x0 + 1;
     if (y1 === y0) y1 = y0 + 1;
 
-    function X(v) {
-      return PL + (Math.log10(v) - x0) / (x1 - x0) * plotW;
-    }
-    function Y(v) {
-      return PT + (1 - (Math.log10(v) - y0) / (y1 - y0)) * plotH;
-    }
+    function X(v) { return PL + (Math.log10(v) - x0) / (x1 - x0) * plotW; }
+    function Y(v) { return PT + (1 - (Math.log10(v) - y0) / (y1 - y0)) * plotH; }
     function f(n) { return n.toFixed(1); }
 
-    var s = '<svg class="scatter" width="460" height="260" viewBox="0 0 460 260" role="img" ' +
-      'aria-label="Peer scatter: TVL against market value">' +
-      '<defs><clipPath id="plotclip"><rect x="' + PL + '" y="' + PT + '" width="' + plotW + '" height="' + plotH + '"/></clipPath></defs>';
-    s += '<rect class="plotbox" x="' + PL + '" y="' + PT + '" width="' + plotW + '" height="' + plotH + '"/>';
+    var out = '';
+    out += '<svg class="scatter" viewBox="0 0 ' + W + ' ' + H + '" width="' + W + '" height="' + H + '">';
+    out += '<defs><clipPath id="plotclip"><rect x="' + PL + '" y="' + PT + '" width="' + plotW + '" height="' + plotH + '"></rect></clipPath></defs>';
+    out += '<rect class="plotbox" x="' + PL + '" y="' + PT + '" width="' + plotW + '" height="' + plotH + '"></rect>';
 
     var g;
     for (g = x0; g <= x1; g++) {
-      var gx = f(X(Math.pow(10, g)));
-      s += '<line class="grid" x1="' + gx + '" y1="' + PT + '" x2="' + gx + '" y2="' + (H - PB) + '"/>';
-      s += '<text x="' + gx + '" y="' + (H - PB + 14) + '" text-anchor="middle">10^' + g + '</text>';
+      var gx = X(Math.pow(10, g));
+      out += '<line class="grid" x1="' + f(gx) + '" y1="' + PT + '" x2="' + f(gx) + '" y2="' + (H - PB) + '"></line>';
+      out += '<text x="' + f(gx) + '" y="' + (H - PB + 14) + '" text-anchor="middle">10^' + g + '</text>';
     }
     for (g = y0; g <= y1; g++) {
-      var gy = f(Y(Math.pow(10, g)));
-      s += '<line class="grid" x1="' + PL + '" y1="' + gy + '" x2="' + (W - PR) + '" y2="' + gy + '"/>';
-      s += '<text x="' + (PL - 5) + '" y="' + f(Y(Math.pow(10, g)) + 3) + '" text-anchor="end">10^' + g + '</text>';
+      var gy = Y(Math.pow(10, g));
+      out += '<line class="grid" x1="' + PL + '" y1="' + f(gy) + '" x2="' + (W - PR) + '" y2="' + f(gy) + '"></line>';
+      out += '<text x="' + (PL - 5) + '" y="' + f(gy + 3) + '" text-anchor="end">10^' + g + '</text>';
     }
 
-    s += '<g clip-path="url(#plotclip)">';
-    // Guide line at this protocol's comparable ratio: value = TVL x ratio.
-    s += '<line class="guide" x1="' + f(X(Math.pow(10, x0))) + '" y1="' + f(Y(Math.pow(10, x0) * r.comp_ratio)) +
-      '" x2="' + f(X(Math.pow(10, x1))) + '" y2="' + f(Y(Math.pow(10, x1) * r.comp_ratio)) + '"/>';
-    for (i = 0; i < pts.length; i++) {
-      var p = pts[i];
+    out += '<g clip-path="url(#plotclip)">';
+    var gx1 = X(Math.pow(10, x0));
+    var gy1 = Y(Math.pow(10, x0) * r.comp_ratio);
+    var gx2 = X(Math.pow(10, x1));
+    var gy2 = Y(Math.pow(10, x1) * r.comp_ratio);
+    out += '<line class="guide" x1="' + f(gx1) + '" y1="' + f(gy1) + '" x2="' + f(gx2) + '" y2="' + f(gy2) + '" stroke-dasharray="4 3"></line>';
+
+    peers.forEach(function (p) {
       var cx = X(p.tvl_usd);
       var cy = Y(p.mcap_usd);
-      s += '<circle class="peer" cx="' + f(cx) + '" cy="' + f(cy) + '" r="3.5"><title>' + esc(p.name) + '</title></circle>';
-      s += '<text class="peerlabel" x="' + f(cx + 6) + '" y="' + f(cy + 3) + '">' + esc(p.name) + '</text>';
-    }
-    var sx = X(r.tvl_usd);
-    var sy = Y(r.raw_implied_usd);
-    s += '<circle class="self" cx="' + f(sx) + '" cy="' + f(sy) + '" r="5.5"><title>' + esc(r.name) + ' (implied)</title></circle>';
-    s += '<text class="selflabel" x="' + f(sx + 8) + '" y="' + f(sy + 3) + '">' + esc(r.name) + ' (implied)</text>';
-    s += '</g>';
+      out += '<circle class="peer" cx="' + f(cx) + '" cy="' + f(cy) + '" r="3.5"><title>' + esc(p.name) + '</title></circle>';
+      var estW = String(p.name).length * 5.8;
+      var lx, anchor;
+      if (cx + 6 + estW > W - PR) {
+        lx = cx - 8;
+        anchor = 'end';
+      } else {
+        lx = cx + 6;
+        anchor = 'start';
+      }
+      out += '<text class="peerlabel" x="' + f(lx) + '" y="' + f(cy + 3) + '" text-anchor="' + anchor + '">' + esc(p.name) + '</text>';
+    });
 
-    s += '<line class="axis" x1="' + PL + '" y1="' + PT + '" x2="' + PL + '" y2="' + (H - PB) + '"/>';
-    s += '<line class="axis" x1="' + PL + '" y1="' + (H - PB) + '" x2="' + (W - PR) + '" y2="' + (H - PB) + '"/>';
-    s += '<text x="' + (W - PR) + '" y="' + (H - 2) + '" text-anchor="end">TVL</text>';
-    s += '<text x="4" y="' + PT + '">value</text>';
-    s += '</svg>';
-    return s;
+    var scx = X(r.tvl_usd);
+    var scy = Y(r.raw_implied_usd);
+    var selfName = String(r.name) + ' (implied)';
+    out += '<circle class="self" cx="' + f(scx) + '" cy="' + f(scy) + '" r="5.5"><title>' + esc(selfName) + '</title></circle>';
+    var selfEstW = (String(r.name).length + 10) * 6.4;
+    var slx, sAnchor;
+    if (scx + 8 + selfEstW > W - PR) {
+      slx = scx - 9;
+      sAnchor = 'end';
+    } else {
+      slx = scx + 8;
+      sAnchor = 'start';
+    }
+    out += '<text class="selflabel" x="' + f(slx) + '" y="' + f(scy + 3) + '" text-anchor="' + sAnchor + '">' + esc(selfName) + '</text>';
+    out += '</g>';
+
+    out += '<line class="axis" x1="' + PL + '" y1="' + PT + '" x2="' + PL + '" y2="' + (H - PB) + '"></line>';
+    out += '<line class="axis" x1="' + PL + '" y1="' + (H - PB) + '" x2="' + (W - PR) + '" y2="' + (H - PB) + '"></line>';
+    out += '<text x="' + (W - PR) + '" y="' + (H - 2) + '" text-anchor="end">TVL</text>';
+    var midY = (PT + (H - PB)) / 2;
+    out += '<text x="11" y="' + midY + '" text-anchor="middle" transform="rotate(-90 11 ' + midY + ')">value</text>';
+    out += '</svg>';
+    return out;
   }
 
-  // Open the detail view for one board protocol. Everything in the view is
-  // derived from the row itself plus the shared model object: the price
-  // build-up, the calibration bin the protocol's odds fall into, its
-  // standing inside its category, its priced peers, and its farm plan.
+  // ---------- Detail ----------
   function openDetail(slug) {
-    var r = null;
+    var row = null;
     for (var i = 0; i < D.rows.length; i++) {
-      if (D.rows[i].slug === slug) { r = D.rows[i]; break; }
+      if (D.rows[i].slug === slug) { row = D.rows[i]; break; }
     }
-    if (!r) return;
+    if (!row) return;
     state.detail = slug;
+    var r = row;
 
-    var tm = M.terms;
-
-    // --- How the price is built -----------------------------------------
-    var factors = '';
-    factors += '<li>Base value: <b>' + money(r.base_value_usd) + '</b> = TVL ' + money(r.tvl_usd) + ' x ratio</li>';
-    factors += '<li>Comparable ratio: <b>' + num(r.comp_ratio, 3) + '</b> from <b>' + r.comp_count +
-      '</b> priced peers (' + (r.comp_source === 'category' ? 'same category' : 'global fallback') + ')</li>';
-    factors += '<li>Seasoning factor: <b>' + num(r.seasoning_factor, 3) + '</b>' +
-      (tm.seasoning.kept ? ' (kept term, A ' + num(tm.seasoning.A, 2) + ', tau ' + Math.round(tm.seasoning.tau) + ' days)' : '') + '</li>';
-    if (tm.momentum.kept) {
-      factors += '<li>Momentum factor: <b>' + num(r.momentum_factor, 3) + '</b> (kept term, slope ' + num(tm.momentum.slope, 3) + ')</li>';
-    }
-    if (tm.breadth.kept) {
-      factors += '<li>Breadth factor: <b>' + num(r.breadth_factor, 3) + '</b> (kept term, ' + num(tm.breadth.per_chain, 3) + ' per chain)</li>';
-    }
-    factors += '<li>Raw implied value: <b>' + money(r.raw_implied_usd) + '</b> before odds</li>';
-    factors += '<li>Launch odds: <b>' + pct(r.launch_odds, 1) + '</b> → expected value <b>' + money(r.expected_value_usd) + '</b></li>';
-
-    var factorBarsHtml = factorBars(r);
-
-    // --- Launch-odds calibration -----------------------------------------
-    // The ten calibration bins, with the bin containing this protocol's
-    // own odds highlighted so its odds can be judged against outcomes.
-    var selfBin = Math.min(9, Math.floor(r.launch_odds * 10));
-    var calibTable = '<table class="dtable"><thead><tr><th>Odds bin</th><th class="num">Protocols</th>' +
-      '<th class="num">Predicted</th><th class="num">Actually launched</th></tr></thead><tbody>';
-    var bins = M.odds.bins || [];
-    for (i = 0; i < bins.length; i++) {
-      var bin = bins[i];
-      calibTable += '<tr' + (i === selfBin ? ' class="selfbin"' : '') + '>' +
-        '<td>' + num(bin.lo * 100, 0) + '–' + num(bin.hi * 100, 0) + '%</td>' +
-        '<td class="num">' + bin.n + '</td>' +
-        '<td class="num">' + pct(bin.predicted, 1) + '</td>' +
-        '<td class="num">' + pct(bin.actual, 1) + '</td></tr>';
-    }
-    calibTable += '</tbody></table>';
-    var calibNote = '<p class="oddsnote">Mean absolute calibration error across all bins: ' +
-      num(M.odds.mean_abs_calibration_error, 4) +
-      '. The highlighted bin is where this protocol\'s own odds fall.</p>';
-
-    // --- Category context --------------------------------------------------
-    var catRows = D.rows.filter(function (x) { return x.category === r.category; });
-    var catTraded = D.lanes.filter(function (x) { return x.lane === 'traded' && x.category === r.category; });
-    var position = 1 + catRows.filter(function (x) { return x.expected_value_usd > r.expected_value_usd; }).length;
-    var catRatios = fieldValues(catTraded, 'ratio');
-    var catItems = '';
-    catItems += '<li>Category: <b>' + esc(r.category || 'Uncategorised') + '</b></li>';
-    catItems += '<li>Board rows in category: <b>' + catRows.length + '</b> · this row is #' + position + ' of them by expected value</li>';
-    catItems += '<li>Traded peers in category: <b>' + catTraded.length + '</b></li>';
-    catItems += '<li>Category median traded ratio: <b>' + (catRatios.length ? num(median(catRatios), 3) : '—') + '</b></li>';
-    catItems += '<li>Global median ratio: <b>' + num(M.global_ratio, 3) + '</b> · this row\'s ratio <b>' + num(r.comp_ratio, 3) + '</b></li>';
-    catItems += '<li>Combined expected value of the category\'s board rows: <b>' + money(sumField(catRows, 'expected_value_usd')) + '</b></li>';
-
-    // --- Priced peers -------------------------------------------------------
-    var peers = r.peers || [];
-    var peersTable = '<table class="dtable"><thead><tr><th>Peer</th><th class="num">TVL</th>' +
-      '<th class="num">Market cap</th><th class="num">Ratio</th></tr></thead><tbody>';
-    if (!peers.length) {
-      peersTable += '<tr><td colspan="4" class="empty">No priced peers recorded for this row.</td></tr>';
-    }
-    for (i = 0; i < peers.length; i++) {
-      var peer = peers[i];
-      peersTable += '<tr><td>' + esc(peer.name) + '</td>' +
-        '<td class="num">' + money(peer.tvl_usd) + '</td>' +
-        '<td class="num">' + money(peer.mcap_usd) + '</td>' +
-        '<td class="num">' + num(peer.ratio, 3) + '</td></tr>';
-    }
-    peersTable += '</tbody></table>';
-    var scatterHtml = scatter(r);
-
-    // --- Farm plan ------------------------------------------------------------
-    var e = r.effort || {};
-    var ageTxt = r.age_days == null
+    var ageText = r.age_days === null || r.age_days === undefined
       ? 'age unknown'
-      : Math.round(r.age_days) + ' days old (listed ' + esc(r.listed_at || '—') + ')';
-    var rewardTxt = (r.ev_per_hour_usd != null && e.total_hours != null)
-      ? money(r.ev_per_hour_usd * e.total_hours)
-      : '—';
-    var steps = (r.farm_steps || []).map(function (s) {
-      return '<li>' + esc(s) + '</li>';
-    }).join('');
+      : Math.round(r.age_days) + ' days old (listed ' + (r.listed_at || '—') + ')';
 
-    // --- Assembly ---------------------------------------------------------------
     var html = '';
     html += '<div class="detail-head"><div><h2>' + esc(r.name) +
-      (r.on_watchlist ? '<span class="wl">WL</span>' : '') + '</h2>' +
+      (r.on_watchlist ? ' <span class="wl">WL</span>' : '') + '</h2>' +
       '<div class="sub">' + esc(r.category || 'Uncategorised') + ' · ' +
       esc((r.chains || []).join(', ') || '—') + ' · TVL ' + money(r.tvl_usd) + ' · ' +
-      ageTxt + ' · board rank #' + r.rank + '</div></div>' +
-      '<button class="closebtn" id="closebtn" type="button">Close</button></div>';
-    html += '<div class="eq">' + esc(r.equation) + '</div>';
-    html += '<div class="dgrid">';
-    html += '<div><h3>How the price is built</h3><ul class="factors">' + factors + '</ul>' + factorBarsHtml +
-      '<p class="oddsnote">Launch odds of ' + pct(r.launch_odds, 1) + ' are the share of ' +
-      esc(r.category || 'same-category') +
-      ' traded peers at least as old as this protocol that record a token.</p></div>';
-    html += '<div><h3>Launch-odds calibration</h3>' + calibTable + calibNote + '</div>';
-    html += '<div><h3>Category context</h3><ul class="factors">' + catItems + '</ul></div>';
-    html += '<div><h3>Priced peers</h3>' + peersTable + scatterHtml + '</div>';
-    html += '</div>';
-    html += '<div class="farm"><h3>Farm plan</h3><dl>' +
-      '<div><dt>Deposit</dt><dd>' + money(r.deposit_usd) + '</dd></div>' +
-      '<div><dt>Setup</dt><dd>' + e.setup_minutes + ' min</dd></div>' +
-      '<div><dt>Weekly</dt><dd>' + e.weekly_minutes + ' min</dd></div>' +
-      '<div><dt>Horizon</dt><dd>' + e.horizon_weeks + ' weeks</dd></div>' +
-      '<div><dt>Total effort</dt><dd>' + num(e.total_hours, 1) + ' hours</dd></div>' +
-      '<div><dt>Expected value / hour</dt><dd>' + money(r.ev_per_hour_usd) + '</dd></div>' +
-      '<div><dt>Expected reward</dt><dd>' + rewardTxt + '</dd></div></dl>' +
-      '<p class="cost">' + esc(e.cost_text || '') + ' Farmer share assumption: ' +
-      pct(M.farmer_share_assumption, 0) + '.</p>' +
-      '<ol>' + steps + '</ol></div>';
+      esc(ageText) + ' · board rank #' + r.rank + '</div></div>' +
+      '<button type="button" class="closebtn" id="closebtn">Close</button></div>';
 
-    var detailEl = el('detail');
-    detailEl.innerHTML = html;
-    detailEl.hidden = false;
-    el('tablewrap').style.display = 'none';
-    el('closebtn').addEventListener('click', closeDetail);
+    html += '<div class="eq">' + esc(r.equation) + '</div>';
+
+    // Panel 1: How the price is built
+    var p1 = '<div class="card"><h3>How the price is built</h3><ul class="factors">';
+    p1 += '<li>Base value: <b>' + money(r.base_value_usd) + '</b> = TVL ' + money(r.tvl_usd) + ' x ratio</li>';
+    p1 += '<li>Comparable ratio: <b>' + num(r.comp_ratio, 3) + '</b> from <b>' + r.comp_count +
+      '</b> priced peers (' + (r.comp_source === 'category' ? 'same category' : 'global fallback') + ')</li>';
+    var seasLine = '<li>Seasoning factor: <b>' + num(r.seasoning_factor, 3) + '</b>';
+    if (M.terms.seasoning && M.terms.seasoning.kept) {
+      seasLine += ' (kept term, A ' + num(M.terms.seasoning.A, 2) + ', tau ' + Math.round(M.terms.seasoning.tau) + ' days)';
+    }
+    seasLine += '</li>';
+    p1 += seasLine;
+    if (M.terms.momentum && M.terms.momentum.kept) {
+      p1 += '<li>Momentum factor: <b>' + num(r.momentum_factor, 3) + '</b> (kept term, slope ' + num(M.terms.momentum.slope, 3) + ')</li>';
+    }
+    if (M.terms.breadth && M.terms.breadth.kept) {
+      p1 += '<li>Breadth factor: <b>' + num(r.breadth_factor, 3) + '</b> (kept term, ' + num(M.terms.breadth.per_chain, 3) + ' per chain)</li>';
+    }
+    p1 += '<li>Raw implied value: <b>' + money(r.raw_implied_usd) + '</b> before odds</li>';
+    p1 += '<li>Launch odds: <b>' + pct(r.launch_odds, 1) + '</b> → expected value <b>' + money(r.expected_value_usd) + '</b></li>';
+    p1 += '</ul>';
+
+    var stages = [
+      { label: 'TVL', v: r.tvl_usd },
+      { label: 'Base value', v: r.base_value_usd },
+      { label: 'After terms', v: r.raw_implied_usd },
+      { label: 'Expected', v: r.expected_value_usd }
+    ];
+    var maxStage = 0;
+    stages.forEach(function (s) {
+      if (s.v !== null && s.v !== undefined && s.v > maxStage) maxStage = s.v;
+    });
+    p1 += '<div class="factorbars">';
+    stages.forEach(function (s) {
+      var w = 0;
+      if (maxStage > 0 && s.v !== null && s.v !== undefined) {
+        w = 100 * Math.log10(1 + s.v) / Math.log10(1 + maxStage);
+      }
+      p1 += '<div class="fbrow"><span class="flabel">' + esc(s.label) +
+        '</span><span class="ftrack"><i style="width:' + w.toFixed(1) + '%"></i></span><span class="fvalue">' +
+        money(s.v) + '</span></div>';
+    });
+    p1 += '</div>';
+    p1 += '<p class="oddsnote">Launch odds of ' + pct(r.launch_odds, 1) + ' are the share of ' +
+      esc(r.category || 'same-category') +
+      ' traded peers at least as old as this protocol that record a token.</p>';
+    p1 += '</div>';
+
+    // Panel 2: Launch-odds calibration
+    var selfBin = Math.min(9, Math.floor(r.launch_odds * 10));
+    var p2 = '<div class="card"><h3>Launch-odds calibration</h3><table class="dtable"><thead><tr><th>Odds bin</th><th>Protocols</th><th>Predicted</th><th>Actually launched</th></tr></thead><tbody>';
+    M.odds.bins.forEach(function (b, idx) {
+      var cls = idx === selfBin ? ' class="selfbin"' : '';
+      p2 += '<tr' + cls + '><td>' + num(b.lo * 100, 0) + '–' + num(b.hi * 100, 0) + '%</td><td>' +
+        b.n + '</td><td>' + pct(b.predicted, 1) + '</td><td>' + pct(b.actual, 1) + '</td></tr>';
+    });
+    p2 += '</tbody></table>';
+    p2 += '<p class="oddsnote">Mean absolute calibration error across all bins: ' +
+      num(M.odds.mean_abs_calibration_error, 4) +
+      '. The highlighted bin is where this protocol\'s own odds fall.</p>';
+    p2 += '</div>';
+
+    // Panel 3: Category context
+    var catRows = D.rows.filter(function (x) {
+      return (x.category || null) === (r.category || null);
+    });
+    var catTraded = D.lanes.filter(function (x) {
+      return x.lane === 'traded' && (x.category || null) === (r.category || null);
+    });
+    var position = 1 + catRows.filter(function (x) {
+      return x.expected_value_usd > r.expected_value_usd;
+    }).length;
+    var catRatios = [];
+    catTraded.forEach(function (x) {
+      if (x.ratio !== null && x.ratio !== undefined) catRatios.push(x.ratio);
+    });
+    var catSum = 0;
+    catRows.forEach(function (x) {
+      if (x.expected_value_usd !== null && x.expected_value_usd !== undefined) catSum += x.expected_value_usd;
+    });
+    var p3 = '<div class="card"><h3>Category context</h3><ul class="factors">';
+    p3 += '<li>Category: <b>' + esc(r.category || 'Uncategorised') + '</b></li>';
+    p3 += '<li>Board rows in category: <b>' + catRows.length + '</b> · this row is #' + position + ' of them by expected value</li>';
+    p3 += '<li>Traded peers in category: <b>' + catTraded.length + '</b></li>';
+    p3 += '<li>Category median traded ratio: <b>' + (catRatios.length ? num(median(catRatios), 3) : '—') + '</b></li>';
+    p3 += '<li>Global median ratio: <b>' + num(M.global_ratio, 3) + '</b> · this row\'s ratio <b>' + num(r.comp_ratio, 3) + '</b></li>';
+    p3 += '<li>Combined expected value of the category\'s board rows: <b>' + money(catSum) + '</b></li>';
+    p3 += '</ul></div>';
+
+    // Panel 4: Priced peers + scatter
+    var p4 = '<div class="card"><h3>Priced peers</h3><table class="dtable"><thead><tr><th>Peer</th><th>TVL</th><th>Market cap</th><th>Ratio</th></tr></thead><tbody>';
+    if (!r.peers || r.peers.length === 0) {
+      p4 += '<tr><td colspan="4" class="empty">No priced peers recorded for this row.</td></tr>';
+    } else {
+      r.peers.forEach(function (p) {
+        p4 += '<tr><td>' + esc(p.name) + '</td><td>' + money(p.tvl_usd) + '</td><td>' +
+          money(p.mcap_usd) + '</td><td>' + num(p.ratio, 3) + '</td></tr>';
+      });
+    }
+    p4 += '</tbody></table>';
+    p4 += scatterSVG(r);
+    p4 += '</div>';
+
+    html += '<div class="dgrid">' + p1 + p2 + p3 + p4 + '</div>';
+
+    // Farm plan
+    var e = r.effort || {};
+    var reward = (r.ev_per_hour_usd === null || r.ev_per_hour_usd === undefined ||
+      e.total_hours === null || e.total_hours === undefined)
+      ? '—'
+      : money(r.ev_per_hour_usd * e.total_hours);
+    html += '<div class="farm"><h3>Farm plan</h3><dl>' +
+      '<dt>Deposit</dt><dd>' + money(r.deposit_usd) + '</dd>' +
+      '<dt>Setup</dt><dd>' + e.setup_minutes + ' min</dd>' +
+      '<dt>Weekly</dt><dd>' + e.weekly_minutes + ' min</dd>' +
+      '<dt>Horizon</dt><dd>' + e.horizon_weeks + ' weeks</dd>' +
+      '<dt>Total effort</dt><dd>' + num(e.total_hours, 1) + ' hours</dd>' +
+      '<dt>Expected value / hour</dt><dd>' + money(r.ev_per_hour_usd) + '</dd>' +
+      '<dt>Expected reward</dt><dd>' + reward + '</dd>' +
+      '</dl>' +
+      '<p class="cost">' + esc(e.cost_text) + ' Farmer share assumption: ' + pct(M.farmer_share_assumption, 0) + '.</p>' +
+      '<ol>';
+    (r.farm_steps || []).forEach(function (s) {
+      html += '<li>' + esc(s) + '</li>';
+    });
+    html += '</ol></div>';
+
+    if (elDetail) {
+      elDetail.innerHTML = html;
+      elDetail.style.display = '';
+      elDetail.hidden = false;
+    }
+    if (elTablewrap) elTablewrap.style.display = 'none';
+
+    var btn = $('closebtn');
+    if (btn) btn.addEventListener('click', closeDetail);
   }
 
-  // Return from the detail view to whichever lane table was showing.
   function closeDetail() {
     state.detail = null;
-    var detailEl = el('detail');
-    detailEl.hidden = true;
-    detailEl.innerHTML = '';
-    el('tablewrap').style.display = '';
+    if (elDetail) {
+      elDetail.style.display = 'none';
+      elDetail.hidden = true;
+      elDetail.innerHTML = '';
+    }
+    if (elTablewrap) elTablewrap.style.display = '';
   }
 
-  /* =======================================================================
-   * 9. Events and startup
-   * ===================================================================== */
+  // ---------- Render ----------
+  function render() {
+    if (elTabBoard) elTabBoard.classList.toggle('on', state.lane === 'board');
+    if (elTabTraded) elTabTraded.classList.toggle('on', state.lane === 'traded');
+    if (elTabAside) elTabAside.classList.toggle('on', state.lane === 'aside');
 
-  el('tab-board').addEventListener('click', function () {
-    state.lane = 'board';
-    render();
-  });
-  el('tab-traded').addEventListener('click', function () {
-    state.lane = 'traded';
-    render();
-  });
-  el('tab-aside').addEventListener('click', function () {
-    state.lane = 'aside';
-    render();
-  });
+    var isBoard = state.lane === 'board';
+    if (elWlwrap) elWlwrap.style.opacity = isBoard ? '' : '0.4';
+    if (elWatchlist) elWatchlist.disabled = !isBoard;
 
-  el('search').addEventListener('input', function () {
-    state.q = this.value.trim();
-    render();
-  });
-  el('category').addEventListener('change', function () {
-    state.category = this.value;
-    render();
-  });
-  el('chain').addEventListener('change', function () {
-    state.chain = this.value;
-    render();
-  });
-  el('mintvl').addEventListener('change', function () {
-    state.mintvl = Number(this.value) || 0;
-    render();
-  });
-  el('watchlist').addEventListener('change', function () {
-    state.wl = this.checked;
-    render();
-  });
-  el('sort').addEventListener('change', function () {
-    state.sort = this.value;
-    render();
-  });
+    var rows;
+    var html;
+    if (state.lane === 'board') {
+      rows = shownBoard();
+      html = boardTable(rows);
+    } else if (state.lane === 'traded') {
+      rows = shownLanes('traded');
+      html = tradedTable(rows);
+    } else {
+      rows = shownLanes('aside');
+      html = asideTable(rows);
+    }
 
-  // URL parameters on load: ?lane=traded|aside selects a lane,
-  // ?watchlist=1 pre-ticks the watchlist filter, and ?detail=<slug>
-  // opens that protocol's detail view straight away.
+    if (elCount) elCount.textContent = rows.length + (rows.length === 1 ? ' result' : ' results');
+    if (elTablewrap) {
+      elTablewrap.innerHTML = html;
+      var clickRows = elTablewrap.querySelectorAll('.boardrow');
+      for (var i = 0; i < clickRows.length; i++) {
+        clickRows[i].addEventListener('click', function () {
+          openDetail(this.getAttribute('data-slug'));
+        });
+      }
+    }
+  }
+
+  // ---------- Events ----------
+  function setLane(lane) {
+    state.lane = lane;
+    render();
+  }
+  if (elTabBoard) elTabBoard.addEventListener('click', function () { setLane('board'); });
+  if (elTabTraded) elTabTraded.addEventListener('click', function () { setLane('traded'); });
+  if (elTabAside) elTabAside.addEventListener('click', function () { setLane('aside'); });
+
+  if (elSearch) {
+    elSearch.addEventListener('input', function () {
+      state.q = elSearch.value.trim();
+      render();
+    });
+  }
+  if (elCategory) {
+    elCategory.addEventListener('change', function () {
+      state.category = elCategory.value;
+      render();
+    });
+  }
+  if (elChain) {
+    elChain.addEventListener('change', function () {
+      state.chain = elChain.value;
+      render();
+    });
+  }
+  if (elMintvl) {
+    var onMintvl = function () {
+      var v = parseFloat(elMintvl.value);
+      state.mintvl = isFinite(v) ? v : 0;
+      render();
+    };
+    elMintvl.addEventListener('input', onMintvl);
+    elMintvl.addEventListener('change', onMintvl);
+  }
+  if (elWatchlist) {
+    elWatchlist.addEventListener('change', function () {
+      state.wl = !!elWatchlist.checked;
+      render();
+    });
+  }
+  if (elSort) {
+    elSort.addEventListener('change', function () {
+      state.sort = elSort.value;
+      render();
+    });
+  }
+
+  // ---------- URL parameters ----------
   var params = new URLSearchParams(window.location.search);
   var laneParam = params.get('lane');
   if (laneParam === 'traded' || laneParam === 'aside') {
@@ -889,9 +772,11 @@
   }
   if (params.get('watchlist') === '1') {
     state.wl = true;
-    el('watchlist').checked = true;
+    if (elWatchlist) elWatchlist.checked = true;
   }
   render();
   var detailParam = params.get('detail');
-  if (detailParam) openDetail(detailParam);
+  if (detailParam) {
+    openDetail(detailParam);
+  }
 })();
